@@ -99,6 +99,9 @@ MAX_CARRY_S = 90  # never stitch past this much audio
 # A sentence that stops on one of these words isn't over: "what's the difference between",
 # "I want to", "and the". He waits this long for the rest before answering what he has.
 HOLD_S = float(os.environ.get("BOOGEYMAN_HOLD", "1.5"))
+# After a bare "okay" / "kay": people call a name, pause, then ask. Longer than HOLD_S because
+# the pause after a name is a breath and a thought, not a hesitation mid-sentence.
+NAME_HOLD_S = float(os.environ.get("BOOGEYMAN_NAME_HOLD", "2.5"))
 UNFINISHED = re.compile(
     r"(?:[,\-\u2013\u2014:]|\.\.\.|\u2026|\b(?:and|or|but|so|because|cause|of|to|for|with|about|from|between|"
     r"the|a|an|is|are|was|were|if|than|my|your|his|her|their|our|um|uh|also|plus|versus|vs|which|whether|"
@@ -379,6 +382,16 @@ class VoiceLoop:
                     return
                 if from_barge and self.is_echo(text):
                     await self._resume(f"heard his own words: {text[:40]!r}")
+                    return
+                if RESUME and wake.ON and wake.gate(text) == (False, "") and wake.WAKE.match(text):
+                    # His name and nothing else - "Okay." - then a pause, then the question. On its
+                    # own it is too common a noise to answer, and the question after it had no wake
+                    # word, so both were dropped. Wait for the rest: if the boss carries on,
+                    # resume_turn() cancels this and both halves are heard as one sentence.
+                    log.info("just my name; waiting %.1fs for the rest", NAME_HOLD_S)
+                    await self.state("listening")
+                    await asyncio.sleep(NAME_HOLD_S)
+                    log.info("nothing followed %r; ignoring it", text)
                     return
                 text, speak = self.addressed(text)
                 if text is None:

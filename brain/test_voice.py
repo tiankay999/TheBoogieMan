@@ -1102,3 +1102,40 @@ def test_a_turn_that_already_acted_is_never_rerun(no_wake):
     loop_ref["loop"] = loop
     _run(loop, lambda: len(replies) >= 1 and not loop.busy.locked())
     assert replies == ["Open Spotify"], "the turn that acted was re-run"
+
+
+def test_his_name_then_a_pause_then_the_question(no_wake, monkeypatch):
+    """"Okay." [pause] "what does it do?" - both halves used to be dropped."""
+    import voice
+
+    monkeypatch.setattr(wake, "ON", True)  # this one is about the wake word
+    monkeypatch.setattr(voice, "NAME_HOLD_S", 0.8)
+    replies, events, calls = [], [], []
+
+    async def transcribe(wav: bytes) -> str:
+        calls.append(len(wav))
+        frames = (len(wav) - 44) // (FRAME * 2)
+        if len(calls) == 1:
+            return "Okay."
+        # Only the two halves stitched together are this long; the second half alone has no name.
+        return "Okay. What does it do basically?" if frames > 80 else "What does it do basically?"
+
+    frames = silence(40) + speech(15) + silence(30) + speech(30) + silence(60)
+    loop = _merge_loop(transcribe, replies, frames, events)
+    _run(loop, lambda: bool(replies) and not loop.busy.locked())
+    assert replies == ["What does it do basically?"], replies
+
+
+def test_his_name_alone_is_still_ignored(no_wake, monkeypatch):
+    import voice
+
+    monkeypatch.setattr(wake, "ON", True)
+    monkeypatch.setattr(voice, "NAME_HOLD_S", 0.2)
+    replies, events = [], []
+
+    async def transcribe(wav: bytes) -> str:
+        return "Okay."
+
+    loop = _merge_loop(transcribe, replies, silence(40) + speech(15) + silence(80), events)
+    _run(loop, lambda: False, limit=150)
+    assert replies == []
