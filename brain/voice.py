@@ -22,6 +22,7 @@ into a laptop mic is about 0.10, so only a shout got through. See the BARGE_* co
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import re
@@ -86,6 +87,24 @@ ECHO_BLOCKS = 16
 # not the boss. Seen in the log: an "interruption" transcribed as "To boss." - the end of his
 # own sentence. Above this share of words in common, he carries on where he stopped.
 ECHO_OVERLAP = 0.6
+
+# Letting the boss finish. Two things cut him off mid-thought: a pause long enough to end the
+# utterance, and anything said while the first half was being transcribed and answered, which was
+# simply thrown away. So until his reply makes a sound, the mic keeps listening; if the boss starts
+# again, the half-answer is dropped and both halves go to Whisper as one recording. Short commands
+# lose nothing - this only ever acts when he really does keep talking.
+RESUME = os.environ.get("BOOGEYMAN_RESUME", "1").lower() not in ("0", "off", "false", "no")
+RESUME_GAP = np.zeros(int(MIC_RATE * 0.25), dtype=np.int16)  # silence between the stitched halves
+MAX_CARRY_S = 90  # never stitch past this much audio
+# A sentence that stops on one of these words isn't over: "what's the difference between",
+# "I want to", "and the". He waits this long for the rest before answering what he has.
+HOLD_S = float(os.environ.get("BOOGEYMAN_HOLD", "1.5"))
+UNFINISHED = re.compile(
+    r"(?:[,\-\u2013\u2014:]|\.\.\.|\u2026|\b(?:and|or|but|so|because|cause|of|to|for|with|about|from|between|"
+    r"the|a|an|is|are|was|were|if|than|my|your|his|her|their|our|um|uh|also|plus|versus|vs|which|whether|"
+    r"into|as|what's|whats|how|why|when|where|who))\W*$",
+    re.I,
+)
 
 PAUSE = re.compile(r"^\W*(pause|stop|wait|hold\s*on|hold\s*up|shh+|quiet|be\s*quiet|shut\s*up|one\s*sec(ond)?|enough|ok(ay)?\s*stop)\b", re.I)
 CONTINUE = re.compile(r"\b(continue|go\s*on|carry\s*on|keep\s*going|resume|as\s*you\s*were\s*saying|where\s*were\s*we|finish\s*(what\s*you\s*were\s*saying|that))\b", re.I)
@@ -155,6 +174,37 @@ class VoiceLoop:
         # again runs out. See wake.FOLLOWUP, which is 0 (strict) unless you ask for otherwise.
         self.awake_until = 0.0
         self.tasks: set[asyncio.Task] = set()
+        # The turn in progress, so the boss carrying on can take it back. See RESUME.
+        self.turn_task: asyncio.Task | None = None
+        self.turn_pcm: np.ndarray | None = None
+        self.turn_audible = False  # his reply has made a sound: too late to take it back
+        self.turn_committed = False  # a tool already acted: re-running the turn would do it twice
+        self.carry: np.ndarray | None = None  # the first half, waiting for the rest
+
+    def commit(self) -> None:
+        """Called when this turn has done something in the world (opened an app, ran a command).
+        From then on it is never thrown away to be re-run, even if the boss keeps talking."""
+        self.turn_committed = True
+
+    def can_resume(self) -> bool:
+        return (
+            RESUME
+            and self.turn_task is not None
+            and not self.turn_task.done()
+            and not self.turn_audible
+            and not self.turn_committed
+            and self.turn_pcm is not None
+            and len(self.turn_pcm) < MAX_CARRY_S * MIC_RATE
+        )
+
+    async def resume_turn(self) -> None:
+        """The boss is still talking: drop the half-answer and listen to the rest."""
+        log.info("you kept talking; dropping the half-answer and listening to the rest")
+        self.carry = self.turn_pcm
+        self.barged = True  # keeps the frames flowing into the segmenter, and skips the drain
+        self.barge_pending = False
+        self.turn_task.cancel()  # type: ignore[union-attr]
+        await self.state("hearing")
 
     @property
     def can_listen(self) -> bool:
@@ -175,6 +225,14 @@ class VoiceLoop:
             if self.muted:
                 continue
             if self.busy.locked() and not self.barged:
+                if self.can_resume():
+                    # He is transcribing or thinking and hasn't made a sound: if the boss starts
+                    # talking again, he wasn't finished. Listen with the normal detector.
+                    was = self.seg.speaking
+                    self.seg.feed(frame)
+                    if self.seg.speaking and not was:
+                        await self.resume_turn()
+                    continue
                 if self.speaking and self.barge_in:
                     await self.watch_barge(frame)
                 continue
@@ -294,6 +352,14 @@ class VoiceLoop:
 
     async def handle_utterance(self, pcm: np.ndarray, from_barge: bool = False) -> None:
         async with self.busy:
+            if self.carry is not None:
+                # The rest of something he started: one recording, so Whisper hears one sentence.
+                pcm = np.concatenate([self.carry, RESUME_GAP, pcm])
+                self.carry = None
+            self.turn_task = asyncio.current_task()
+            self.turn_pcm = pcm
+            self.turn_audible = False
+            self.turn_committed = False
             try:
                 await self.state("transcribing")
                 text = (await self.transcribe(to_wav(pcm))).strip()  # type: ignore[misc]
@@ -326,6 +392,13 @@ class VoiceLoop:
                     self.awake_until = time.monotonic() + wake.SUMMON_SECONDS
                     return
                 self.unsaid = None
+                if speak and RESUME and HOLD_S > 0 and UNFINISHED.search(text):
+                    # "What's the difference between" - he gives the boss a moment for the rest.
+                    # If it comes, resume_turn() cancels this wait and both halves are heard
+                    # together; if not, he answers what he has.
+                    log.info("sounds unfinished, waiting %.1fs for the rest: %r", HOLD_S, text[-40:])
+                    await self.state("listening")
+                    await asyncio.sleep(HOLD_S)
                 out = await self.respond(text, locked=True, speak=speak)
                 if speak and wake.ON and out.rstrip().endswith("?"):
                     # He asked something ("Shall I type it?"). The answer is "yeah, go ahead",
@@ -489,10 +562,17 @@ class VoiceLoop:
             await self.state("error", detail=detail)
         finally:
             self.speaking = False
+            # Shut the synthesis down now, not whenever the generator is collected: a turn taken
+            # back by resume_turn() is cancelled mid-pipeline, with requests still in flight.
+            close = getattr(pcm, "aclose", None)
+            if close:
+                with contextlib.suppress(Exception):
+                    await close()
             await self.emit("voice.level", {"source": "voice", "level": 0.0})
         return played
 
     async def play_block(self, pcm: np.ndarray) -> None:
+        self.turn_audible = True
         if not self.play_started:
             self.play_started = time.monotonic()
         self.play_levels.append(rms(pcm))

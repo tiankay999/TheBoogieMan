@@ -140,6 +140,7 @@ async def open_command(text: str) -> str | None:
         return None
     if hands.WINDOWS and argv == [name]:
         return None  # Windows' last-resort guess, not a real find: let the model handle it
+    voice.commit()
     try:
         await asyncio.to_thread(hands.open_app, name)
     except hands.Unsafe:
@@ -152,6 +153,8 @@ RESEARCH_CMD = re.compile(r"^(?:please\s+)?(?:research|look\s+up|search\s+(?:for
 
 
 async def ui_action(action: str | None) -> str | None:
+    if action:
+        voice.commit()
     """Apply UI actions right away; return anything that must wait until after speaking."""
     if action in ("work", "normal"):
         await hub.emit("ui.mode", {"mode": action})
@@ -880,6 +883,7 @@ async def after_turn() -> None:
 
 
 voice = VoiceLoop(hub.emit, None, None, None, None, think, after_turn=after_turn, reply_stream=think_stream)
+replier.on_tool = voice.commit  # once a tool has acted, the boss carrying on can't re-run the turn
 tasks: set[asyncio.Task] = set()
 
 
