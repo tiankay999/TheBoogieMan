@@ -180,7 +180,7 @@ def test_coordinates_scale_back_to_the_real_screen():
 
 
 @pytest.mark.parametrize("said,stops", [
-    ("stop", True), ("kay stop", True), ("hands off", True), ("stop it", True),
+    ("stop", True), ("rex stop", True), ("hands off", True), ("stop it", True),
     ("stop the music", False), ("stop playing", False), ("stopwatch", False),
 ])
 def test_what_counts_as_stop(said, stops):

@@ -7,6 +7,7 @@ const GROUPS: { title: string; items: [string, string][] }[] = [
     title: 'TALK',
     items: [
       ['"Hello" / anything', 'Just talk. He answers in voice, with a bit of Pidgin.'],
+      ['"Rex listen"', 'For a long question: he waits until you stop for 2 s, then answers it all.'],
       ['"Remember that …"', 'Saves a fact about you for every future chat.'],
       ['"Forget …"', 'Removes a saved fact.'],
       ['"Clear our conversation"', 'Wipes chat history (facts stay).'],

@@ -54,7 +54,7 @@ TOOLSET = "computer"
 
 STOP = re.compile(
     # "stop the music" is for the music, not for him: while he's driving it must not end the run.
-    r"^(?!.*\b(?:music|song|track|video|audio|playing)\b)\W*(?:kay\W+|okay\W+|ok\W+)?(?:stop|halt|freeze|abort|cancel|hands\s+off|let\s+go|leave\s+it|"
+    r"^(?!.*\b(?:music|song|track|video|audio|playing)\b)\W*(?:rex\W+)?(?:stop|halt|freeze|abort|cancel|hands\s+off|let\s+go|leave\s+it|"
     r"stop\s+(?:it|that|control|controlling|now|everything)|take\s+your\s+hands\s+off|i'?ll\s+take\s+it\s+from\s+here)\b",
     re.I,
 )

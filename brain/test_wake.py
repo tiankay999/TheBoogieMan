@@ -16,17 +16,17 @@ import wake  # noqa: E402
 
 # ── being woken ──
 @pytest.mark.parametrize("text,rest", [
-    ("kay how far", "how far"),
-    ("Kay, how far boss", "how far boss"),
-    ("okay what's the weather", "what's the weather"),
-    ("Okay. Tell me a joke", "Tell me a joke"),
-    ("OK open spotify", "open spotify"),
-    ("k what time is it", "what time is it"),
-    ("'kay, how far", "how far"),
-    ('"Kay" how far', "how far"),
+    ("rex how far", "how far"),
+    ("Rex, how far boss", "how far boss"),
+    ("REX what's the weather", "what's the weather"),
+    ("Rex. Tell me a joke", "Tell me a joke"),
+    ("Okay Rex, open spotify", "open spotify"),
+    ("Wrecks, what time is it", "what time is it"),
+    ("'rex, how far", "how far"),
+    ('"Rex" how far', "how far"),
 ])
 def test_the_wake_word_wakes_him_and_is_stripped(text, rest):
-    """The word itself must not reach the brain, or the model has to guess what "kay" meant."""
+    """The word itself must not reach the brain, or the model has to guess what "rex" meant."""
     assert wake.gate(text) == (True, rest)
 
 
@@ -34,9 +34,10 @@ def test_the_wake_word_wakes_him_and_is_stripped(text, rest):
     "how far boss",
     "what's the weather",
     "tell me a joke",
-    "kayak lessons are expensive",   # starts with the letters, is not the word
-    "that's okay with me",          # the word, but not at the front
-    "he said ok to the plan",
+    "rexona is a deodorant",          # starts with the letters, is not the word
+    "my dog is called rex",           # the word, but not at the front
+    "okay what's the weather",        # "okay" was only ever a mishearing of "kay"
+    "kay how far",                    # the old name no longer wakes him
 ])
 def test_not_being_addressed(text):
     woken, rest = wake.gate(text)
@@ -44,9 +45,9 @@ def test_not_being_addressed(text):
     assert rest == text, "an unwoken sentence must reach the gate unchanged"
 
 
-@pytest.mark.parametrize("text", ["okay", "OK.", "kay", "k", "Okay!", "  ok  "])
+@pytest.mark.parametrize("text", ["rex", "Rex.", "REX!", "  rex  ", "Wrecks."])
 def test_a_bare_wake_word_is_a_noise_not_a_summons(text):
-    """"Okay" on its own is one of the most common things a person says out loud.
+    """A lone "Rex" is as likely a mishearing as a call.
 
     Requiring a word after it removes nearly every false wake for nothing, and the cost is
     only that he can't be woken with no instruction - which does nothing anyway.
@@ -121,25 +122,25 @@ def test_an_instruction_still_is_not_a_reason_to_talk():
 
 
 def test_being_woken_does_not_require_an_instruction():
-    woken, rest = wake.gate("kay how far")
+    woken, rest = wake.gate("rex how far")
     assert woken is True and wake.acts(rest) is False
 
 
-# ── how Whisper actually heard "kay" in the boss's voice ──
+# ── how Whisper hears "rex", and greetings in front of it ──
 @pytest.mark.parametrize("text,rest", [
-    ("Hello Key, open Spotify.", "open Spotify."),
-    ("Hey Kay, what time is it", "what time is it"),
-    ("Key, how far", "how far"),
-    ("Keith, play some music", "play some music"),
-    ("hey okay tell me a joke", "tell me a joke"),
+    ("Hello Rex, open Spotify.", "open Spotify."),
+    ("Hey Rex, what time is it", "what time is it"),
+    ("Recs, how far", "how far"),
+    ("Rax, play some music", "play some music"),
+    ("hey wrecks tell me a joke", "tell me a joke"),
 ])
 def test_misheard_and_greeted_wake_words(text, rest):
     assert wake.gate(text) == (True, rest)
 
 
-@pytest.mark.parametrize("text", ["Hey, Keith.", "Hey, Key.", "hello kay", "Hey Kay!"])
+@pytest.mark.parametrize("text", ["Hey, Rex.", "Hey, Wrecks.", "hello rex", "Hey Rex!"])
 def test_a_greeted_name_alone_is_a_summons(text):
-    """"Hey kay" is somebody calling him, unlike a bare "okay": he answers and waits."""
+    """"Hey rex" is somebody calling him, unlike a bare "rex": he answers and waits."""
     assert wake.gate(text) == (True, "")
 
 
@@ -149,12 +150,12 @@ def test_greetings_alone_still_do_not_wake_him(text):
 
 
 @pytest.mark.parametrize("text,rest", [
-    ("Yes, ok, check it and confirm for me.", "check it and confirm for me."),
-    ("So okay, install one of them for me.", "install one of them for me."),
-    ("Yeah kay, go ahead", "go ahead"),
+    ("Yes rex, check it and confirm for me.", "check it and confirm for me."),
+    ("So rex, install one of them for me.", "install one of them for me."),
+    ("Okay so rex, go ahead", "go ahead"),
 ])
 def test_a_filler_before_the_wake_word(text, rest):
-    """Seen in the log, each of these was dropped as "not for me"."""
+    """Said without thinking in front of a name: each of these is still for him."""
     assert wake.gate(text) == (True, rest)
 
 

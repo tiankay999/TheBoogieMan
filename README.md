@@ -2,9 +2,9 @@
 
 A personal, voice-first desktop AI assistant, in the spirit of Jarvis. You talk, he answers out loud, with a bit of Ghanaian Pidgin. He remembers you, researches the web live on screen, reads your screen, opens your apps and types for you, studies with you, and runs his own UI by voice: work mode, devil mode, backgrounds, shutdown.
 
-He sits quiet in the background and only answers out loud when a sentence starts with **"kay"** — but an order like "open Spotify" is still carried out, silently, because being told to do something isn't a reason to talk about it. Everything else in the room is ignored, for free. See [Speaking only when spoken to](#speaking-only-when-spoken-to).
+He sits quiet in the background and only answers out loud when a sentence starts with **"rex"** — but an order like "open Spotify" is still carried out, silently, because being told to do something isn't a reason to talk about it. Everything else in the room is ignored, for free. See [Speaking only when spoken to](#speaking-only-when-spoken-to).
 
-> "Welcome back, boss. Say 'kay' when you need me."
+> "Welcome back, boss. Say 'rex' when you need me."
 
 **Platform:** developed on Ubuntu 22.04 / 24.04 (other Linux with WebKitGTK 4.1 should work). Windows runs too — the Rust side looks for `.venv/Scripts/python.exe`, and the brain has Windows paths for launching apps, reading keys and grabbing the screen — but the `Makefile` is POSIX-only, so setup there is by hand ([see below](#on-windows)). macOS is untested.
 
@@ -176,7 +176,7 @@ He also keeps HTTP connections warm between turns (`BOOGEYMAN_KEEPALIVE`), becau
 make dev
 ```
 
-Vite starts, Rust builds, and the window opens. Rust then starts the Python brain, and after the boot screen he greets you — on screen, not out loud, because the wake word is on. Say **"kay, how far"** to hear him.
+Vite starts, Rust builds, and the window opens. Rust then starts the Python brain, and after the boot screen he greets you — on screen, not out loud, because the wake word is on. Say **"rex, how far"** to hear him.
 
 The status under the core shows what he's doing: **LISTENING**, **HEARING YOU**, **THINKING** or **SPEAKING**. If it says **VOICE OFFLINE**, the reason is shown next to it (usually a missing key or no microphone).
 
@@ -195,7 +195,9 @@ The status under the core shows what he's doing: **LISTENING**, **HEARING YOU**,
 
 Say **"What can you do?"** at any time to see the core set on screen.
 
-Start a sentence with **"kay"** for anything you want an answer to; the orders below work without it and he carries them out without comment. [Speaking only when spoken to](#speaking-only-when-spoken-to) explains why, and how to turn it off.
+For a long question you need to think through, say **"rex listen"** first: he waits until you stop for two seconds, then answers the whole thing.
+
+Start a sentence with **"rex"** for anything you want an answer to; the orders below work without it and he carries them out without comment. [Speaking only when spoken to](#speaking-only-when-spoken-to) explains why, and how to turn it off.
 
 **Talk**
 - Anything. He answers in voice.
@@ -247,24 +249,24 @@ A microphone in a room hears the television, a phone call, somebody else's conve
 
 | What he heard | What happens | What it costs |
 |---|---|---|
-| "**kay**, how far" | He answers out loud | a model call |
+| "**rex**, how far" | He answers out loud | a model call |
 | "Open Spotify" | Spotify opens. He says nothing about it | a model call |
 | anything else | Ignored | **nothing** — no model call at all |
 
 The middle row is the one that's easy to miss. "Be quiet" and "do nothing" are different requests: an order still gets carried out, it just doesn't get narrated back to you. And the third row costs nothing, so overhearing a film doesn't spend your quota.
 
 ```bash
-BOOGEYMAN_WAKE=kay,okay,ok,k    # "kay" is what you say; the rest are what Whisper turns it into
+BOOGEYMAN_WAKE=rex,wrecks,recs,rax,rexx,reks   # "rex" is what you say; the rest are what Whisper turns it into
 BOOGEYMAN_WAKE_WORD=1           # 0 goes back to answering everything
 BOOGEYMAN_WAKE_FOLLOWUP=0       # seconds of conversation allowed without saying it again
 ```
 
 Four things worth knowing:
 
-- **Say "kay", but expect "okay".** Whisper hears a clipped "kay" as "Okay" or "OK" about as often as it gets it right, so all four spellings count. If your room says "okay" a lot, cut the list down to just `kay`.
-- **A bare wake word does nothing.** "Okay." on its own is one of the most common noises a person makes, and requiring at least one word after it removes nearly every false wake for free. The cost is only that you can't wake him without also telling him something, which would have done nothing anyway.
+- **Say "rex", but expect a sound-alike.** A short name said on its own gives Whisper nothing to go on, so it often comes back as "wrecks", "recs" or "rax"; those all count. "Okay Rex, ..." works too: "okay" in front of the name is allowed.
+- **A bare wake word does nothing.** "Rex." on its own is as likely a mishearing as a call, and requiring at least one word after it removes nearly every false wake for free. The cost is only that you can't wake him without also telling him something, which would have done nothing anyway.
 - **What counts as an order is anchored to the start of the sentence**, and that anchor is the whole safety argument. "Open the terminal" is an instruction. "I was going to open up to her about it" starts with "I" and is ignored, even though it contains "open". A few phrases aimed unmistakably at him — "study mode", "shut down" — are allowed anywhere, but only in a sentence of six words or fewer. Without that length guard, "the background music was too loud for me to hear" changed the wallpaper; a test caught it, which is the only way these ever turn up.
-- **Every sentence needs the word by default** (`FOLLOWUP=0`). That's the quietest setting and the one that never surprises you, but it does mean a real back-and-forth needs "kay" each time. Set it to `30` and a follow-up question within half a minute of an answer doesn't need it.
+- **Every sentence needs the word by default** (`FOLLOWUP=0`). That's the quietest setting and the one that never surprises you, but it does mean a real back-and-forth needs "rex" each time. Set it to `30` and a follow-up question within half a minute of an answer doesn't need it.
 
 Two things ignore the wake word on purpose: **"pause" / "stop" / "wait"**, because telling him to be quiet shouldn't need a greeting first, and **study mode**, because you turned it on and its whole job is to answer.
 
@@ -392,11 +394,11 @@ Start with the **terminal running `make dev`**. Every turn logs `heard:`, `comma
 | VOICE OFFLINE | The panel says which part is missing. For the ears you need `GROQ_API_KEY` or `ELEVENLABS_API_KEY`; the voice itself needs no key. A dead or absent ElevenLabs key is *not* a reason for this — he falls back to Edge and carries on. |
 | **"no microphone found" when the mic plainly works** | He already tries every input and keeps the first that returns real samples, so this means none did. On **Windows**, check **Settings → Privacy & security → Microphone → Microphone access** first: MME, DirectSound and WASAPI all run through the audio engine, so that one switch takes all three down at once while the hardware tests fine everywhere else. Startup logs `mic:` with the device he settled on, and `default mic unusable; using …` when he had to go looking. |
 | He picked the wrong microphone | `brain/.venv/bin/python -m sounddevice` lists them; set `BOOGEYMAN_MIC` to a name or index. That is obeyed exactly — he won't substitute another device if it fails, he'll tell you. |
-| **He never says anything** | By design: start the sentence with "kay". If that isn't being heard, check the log for `not for me:` lines — they print what he thought you said, which is usually the problem. `BOOGEYMAN_WAKE_WORD=0` turns the gate off. |
-| He answers things that weren't for him | Whisper is rendering something in the room as "okay". Narrow the list: `BOOGEYMAN_WAKE=kay`. |
+| **He never says anything** | By design: start the sentence with "rex". If that isn't being heard, check the log for `not for me:` lines — they print what he thought you said, which is usually the problem. `BOOGEYMAN_WAKE_WORD=0` turns the gate off. |
+| He answers things that weren't for him | Whisper is rendering something in the room as one of the sound-alikes. Narrow the list: `BOOGEYMAN_WAKE=rex`. |
 | **"It's not installed" when it plainly is** | He now searches the Start menu (~120 shortcuts here) and then Store apps, so this should be rare. Names match whole words only — "zoom" finds *Zoom Workplace*, but "spot" will not guess *Spotify*. Add a spoken nickname to `ALIASES` in [brain/hands.py](brain/hands.py) if you call something by a name Windows doesn't use. |
 | He opens an app nobody asked him to | An order was overheard. Orders are anchored to the start of a sentence, so this takes a sentence that genuinely begins with one — check the log for `doing it without saying so:`. `BOOGEYMAN_WAKE_FOLLOWUP=0` (the default) keeps the window shut. |
-| Saying "kay" every time is tiring | `BOOGEYMAN_WAKE_FOLLOWUP=30` lets a follow-up through for half a minute after an answer. |
+| Saying "rex" every time is tiring | `BOOGEYMAN_WAKE_FOLLOWUP=30` lets a follow-up through for half a minute after an answer. |
 | He only says canned lines | No brain key. Set `GROQ_API_KEY` (or another provider) in `.env` and restart. |
 | "I hit the free limit…" | Every free Groq model is rate-limited. Wait the time he says, or lower `BOOGEYMAN_HISTORY` so each reply uses fewer tokens. |
 | **He's slow to answer** | Measured end to end, a turn costs: 400 ms deciding you've stopped talking (`BOOGEYMAN_END_MS`), ~1.0 s of Whisper, ~0.7 s to the brain's first token, then Edge. Edge is the big one and it is server-side — he now starts speaking on its first instalment rather than the finished file, which is ~400 ms, and the cold start is paid at boot. If it's worse than that, it's the network: check the log for `edge stalled`. |

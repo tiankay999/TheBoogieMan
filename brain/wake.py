@@ -3,7 +3,7 @@
 A microphone in a room picks up the television, a phone call, somebody else's conversation and
 half of what the boss mutters to himself. Answering all of it out loud is worse than useless.
 So by default he says nothing, and a sentence only gets a spoken reply when it opens with the
-wake word: "kay, how far" is for him, "how far" is not.
+wake word: "rex, how far" is for him, "how far" is not.
 
 Two gates, not one, because "be quiet" and "do nothing" are different requests:
 
@@ -19,8 +19,8 @@ begins with "I" and is ignored, even though it contains "open". Overhearing an o
 somebody else is the one thing this can still get wrong, which is why acting stays limited to
 what hands.py already refuses to do damage with.
 
-A bare wake word on its own does nothing. "Okay." is one of the most common noises a person
-makes, and requiring at least one word after it removes nearly every false wake for free.
+A bare wake word on its own does nothing. "Rex." alone is as likely a mishearing as a call, and
+requiring at least one word after it removes nearly every false wake for free.
 """
 
 from __future__ import annotations
@@ -28,14 +28,11 @@ from __future__ import annotations
 import os
 import re
 
-# "kay" is what the boss actually says; the rest are what speech-to-text turns it into. Whisper
-# hears a clipped "kay" as "Okay" or "OK" about as often as it gets it right, so they all count.
-# Narrow this to just "kay" if the room says "okay" a lot - it is a comma-separated list.
-# "key", "keith", "kai" and "cay" are what Whisper made of a clipped "kay" in the boss's own
-# voice ("Hey, Keith." / "Hello Key, open Spotify." / "Hey, Key."), each one a summons he ignored.
+# "rex" is his name. The rest are what Whisper makes of a short "rex" said quickly: it has no
+# context to go on, so a lone name comes back as a near-sound-alike about as often as right.
 WORDS = [
     w.strip()
-    for w in os.environ.get("BOOGEYMAN_WAKE", "kay,okay,ok,k,key,keith,kai,kei,cay").split(",")
+    for w in os.environ.get("BOOGEYMAN_WAKE", "rex,wrecks,recs,rax,rexx,reks").split(",")
     if w.strip()
 ]
 ON = os.environ.get("BOOGEYMAN_WAKE_WORD", "1").lower() not in ("0", "off", "false", "no")
@@ -45,19 +42,19 @@ ON = os.environ.get("BOOGEYMAN_WAKE_WORD", "1").lower() not in ("0", "off", "fal
 FOLLOWUP = float(os.environ.get("BOOGEYMAN_WAKE_FOLLOWUP", "0"))
 
 # Leading punctuation is allowed because speech-to-text likes to open with one, and the
-# trailing class eats the comma in "Kay, open Spotify".
-# People call a name with a greeting in front of it: "hey kay", "hello kay". The greeting is
-# optional, and remembered, because "hey kay" on its own is a real summons where "okay" is not.
+# trailing class eats the comma in "Rex, open Spotify".
+# People call a name with a greeting in front of it: "hey rex", "hello rex". The greeting is
+# optional, and remembered, because "hey rex" on its own is a real summons.
 GREET = r"(?P<greet>(?:hey|hi|hello|yo|oya|ay)[\s,.!]+)?"
-# Words people put in front of a name without thinking: "Yes, ok, check it", "So okay, install
+# Words people put in front of a name without thinking: "Okay Rex, check it", "So rex, install
 # it". Each of those was dropped as not meant for him. Only these, and only right before the
 # wake word, so "so I typed the password" still isn't a summons.
-FILLER = r"(?:(?:yes|yeah|yea|so|but|and|oh|now|alright|right|okay\s+so)[\s,.!]+)?"
+FILLER = r"(?:(?:yes|yeah|yea|so|but|and|oh|now|alright|right|okay|ok)(?:\s+so)?[\s,.!]+)?"
 WAKE = re.compile(
     r"^[\s\"'(\[-]*" + FILLER + GREET + r"(?:" + "|".join(re.escape(w) for w in WORDS) + r")\b[\s,.:;!?\"')\]-]*",
     re.I,
 )
-# How long after a bare "hey kay" he takes the next sentence as meant for him.
+# How long after a bare "hey rex" he takes the next sentence as meant for him.
 SUMMON_SECONDS = 10.0
 # How long after he asks a question he takes the answer without being woken again.
 QUESTION_SECONDS = float(os.environ.get("BOOGEYMAN_WAKE_QUESTION", "15"))
@@ -95,9 +92,9 @@ MODE_WORDS = 6
 def gate(text: str) -> tuple[bool, str]:
     """Split a heard sentence into "is this for him?" and "what did he actually say?".
 
-    Returns (woken, text). The wake word itself is stripped, because "kay open Spotify" should
+    Returns (woken, text). The wake word itself is stripped, because "rex open Spotify" should
     reach the brain as "open Spotify" - leaving it in means the model has to guess whether
-    "kay" was a name, a typo or a yes.
+    "rex" was a name, a typo or a yes.
     """
     m = WAKE.match(text)
     if not m:
@@ -105,7 +102,7 @@ def gate(text: str) -> tuple[bool, str]:
     rest = text[m.end() :].strip()
     if rest:
         return True, rest
-    # A bare "okay" is a noise, not a summons. "Hey kay" is a summons: (True, "").
+    # A bare "rex" may be a noise, not a summons. "Hey rex" is a summons: (True, "").
     return (True, "") if m.group("greet") else (False, "")
 
 

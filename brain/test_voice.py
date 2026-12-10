@@ -90,7 +90,7 @@ def no_wake(monkeypatch):
     The tests that use this are about the mechanics of a turn - hearing, replying, speaking,
     being interrupted and resuming. The wake word answers a separate question, which is whether
     a turn should happen at all, and it is on by default. Mixing the two would mean every one of
-    these had to say "kay" first to test something the wake word has nothing to do with.
+    these had to say "rex" first to test something the wake word has nothing to do with.
     """
     monkeypatch.setattr(wake, "ON", False)
 
@@ -743,7 +743,7 @@ def test_the_three_things_he_can_do_with_what_he_heard(monkeypatch):
     monkeypatch.setattr(wake, "ON", True)
     monkeypatch.setattr(wake, "FOLLOWUP", 0.0)
     loop = a_loop()
-    assert loop.addressed("kay how far") == ("how far", True)
+    assert loop.addressed("rex how far") == ("how far", True)
     assert loop.addressed("open spotify") == ("open spotify", False)
     assert loop.addressed("how far boss") == (None, False)
 
@@ -803,7 +803,7 @@ def test_without_a_follow_up_window_every_sentence_needs_the_word(monkeypatch):
     monkeypatch.setattr(wake, "ON", True)
     monkeypatch.setattr(wake, "FOLLOWUP", 0.0)
     loop = a_loop()
-    assert loop.addressed("kay what is the capital of France")[1] is True
+    assert loop.addressed("rex what is the capital of France")[1] is True
     assert loop.addressed("and what about Germany") == (None, False)
 
 
@@ -811,7 +811,7 @@ def test_a_follow_up_window_lets_a_conversation_run(monkeypatch):
     monkeypatch.setattr(wake, "ON", True)
     monkeypatch.setattr(wake, "FOLLOWUP", 30.0)
     loop = a_loop()
-    assert loop.addressed("kay what is the capital of France")[1] is True
+    assert loop.addressed("rex what is the capital of France")[1] is True
     assert loop.addressed("and what about Germany") == ("and what about Germany", True)
 
 
@@ -959,3 +959,94 @@ def test_a_real_pause_still_stops_him():
 
 def test_the_echo_window_covers_speaker_lag():
     assert vc.ECHO_BLOCKS * vc.CHUNK / 24000 >= 0.5
+
+
+# ── "rex listen" ──
+class _PacedMic(FakeMic):
+    async def read(self):
+        if not self.frames:
+            await asyncio.sleep(3600)
+        await asyncio.sleep(0.003)
+        return self.frames.pop(0)
+
+
+def _listen_loop(heard, frames, replies, said, monkeypatch, timeout=20.0):
+    import voice
+
+    monkeypatch.setattr(wake, "ON", True)
+    monkeypatch.setattr(voice, "LISTEN_TIMEOUT", timeout)
+    lines = list(heard)
+
+    async def emit(t, p):
+        pass
+
+    async def transcribe(wav: bytes) -> str:
+        # A line given as (long, short) depends on the recording: only one that ran on through the
+        # pause is long enough to be the whole sentence.
+        line = lines.pop(0) if len(lines) > 1 else lines[0]
+        if isinstance(line, tuple):
+            frames = (len(wav) - 44) // (FRAME * 2)
+            return line[0] if frames > 110 else line[1]
+        return line
+
+    async def reply(text: str) -> str:
+        replies.append(text)
+        return "Here's the answer, boss."
+
+    async def tts(text: str):
+        said.append(text)
+        yield (np.sin(np.arange(2400) * 0.05) * 8000).astype(np.int16).tobytes()
+
+    return VoiceLoop(emit, _PacedMic(frames), FakeSpeaker(), transcribe, tts, reply)
+
+
+def _go(loop, done, limit=800):
+    async def go():
+        task = asyncio.create_task(loop.run())
+        for _ in range(limit):
+            await asyncio.sleep(0.01)
+            if done():
+                break
+        await asyncio.sleep(0.05)
+        task.cancel()
+
+    asyncio.run(go())
+
+
+def test_rex_listen_waits_through_pauses_and_answers_once(monkeypatch):
+    from audio import FRAME_MS
+
+    pause = silence(int(1000 / FRAME_MS))  # a 1 s thinking pause: normally ends the turn
+    frames = silence(40) + speech(20) + silence(30) + speech(40) + pause + speech(40) + silence(int(2300 / FRAME_MS))
+    replies, said = [], []
+    long_q = "What's the difference between TCP and UDP and when would I use each one?"
+    loop = _listen_loop(["Rex, listen.", (long_q, "What's the difference between TCP and UDP")], frames, replies, said, monkeypatch)
+    _go(loop, lambda: bool(replies) and not loop.busy.locked())
+    assert said[0] == "I'm listening."
+    assert replies == [long_q], "the pause split it, or it needed the wake word"
+    assert not loop.listening and loop.seg.end_ms == loop.quick[0], "back to quick turn-taking afterwards"
+
+
+def test_rex_listen_in_one_breath_keeps_the_start(monkeypatch):
+    from audio import FRAME_MS
+
+    frames = silence(40) + speech(30) + silence(30) + speech(40) + silence(int(2300 / FRAME_MS))
+    replies, said = [], []
+    loop = _listen_loop(["Rex listen, what's the difference between", "TCP and UDP?"], frames, replies, said, monkeypatch)
+    _go(loop, lambda: bool(replies) and not loop.busy.locked())
+    assert replies == ["what's the difference between TCP and UDP?"]
+    assert "I'm listening." not in said, "he talked over the boss mid-sentence"
+
+
+def test_rex_listen_gives_up_quietly_when_nothing_is_said(monkeypatch):
+    replies, said = [], []
+    loop = _listen_loop(["Rex listen"], silence(40) + speech(20) + silence(200), replies, said, monkeypatch, timeout=0.3)
+    _go(loop, lambda: bool(said) and not loop.listening, limit=300)
+    assert not loop.listening and replies == []
+
+
+def test_normal_turns_are_still_quick(monkeypatch):
+    replies, said = [], []
+    loop = _listen_loop(["Rex what time is it"], silence(40) + speech(20) + silence(40), replies, said, monkeypatch)
+    _go(loop, lambda: bool(replies) and not loop.busy.locked())
+    assert replies == ["what time is it"] and loop.seg.end_ms == loop.quick[0] and not loop.listening

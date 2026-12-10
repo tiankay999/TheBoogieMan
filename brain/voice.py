@@ -74,7 +74,16 @@ PHANTOM = re.compile(
     r"(?P<w>\w+)(?:\W+(?P=w)\b){3,})\W*$",  # one word said four times or more: "The The The The"
     re.I,
 )
-SUMMONED = "Yes, boss?"  # the answer to a bare "hey kay"
+SUMMONED = "Yes, boss?"  # the answer to a bare "hey rex"
+# "Rex listen": for a long question or a story, said with pauses to think. Normally 0.4 s of
+# silence ends a turn, which is what keeps him quick - and what cut long questions in half. In
+# listen mode only a long silence ends it, and the whole thing is answered as one. It lasts for
+# one turn, then he is back to quick. Nothing changes unless the boss asks for it.
+LISTEN_CMD = re.compile(r"^\W*listen(?:\s+(?:to\s+me|up|carefully|now))?\b[\s,.:;!?-]*", re.I)
+LISTEN_END_MS = int(os.environ.get("BOOGEYMAN_LISTEN_END_MS", "2000"))  # the silence that ends it
+LISTEN_MAX_MS = 120_000  # longest he will listen in one go
+LISTEN_TIMEOUT = float(os.environ.get("BOOGEYMAN_LISTEN_TIMEOUT", "20"))  # gives up if nothing is said
+LISTENING = "I'm listening."
 CHARS_PER_SEC = 14.0  # rough speaking rate, to find where he stopped
 # How much of his own playback the barge-in gate remembers, in ~43 ms blocks. The speaker is
 # behind the code: a block is "played" when it is handed to the output buffer, and reaches the
@@ -134,6 +143,10 @@ class VoiceLoop:
         self.muted = False
         self.busy = asyncio.Lock()
         self.seg = Segmenter()
+        self.quick = (self.seg.end_ms, self.seg.max_ms)  # normal turn-taking, restored after listen mode
+        self.listening = False  # "rex listen": the next turn waits for a long silence
+        self.listen_prefix = ""  # anything said after "listen" in the same breath
+        self.listen_token = 0
         # Barge-in
         self.barge_in = BARGE_IN
         self.speaking = False
@@ -155,6 +168,36 @@ class VoiceLoop:
         # again runs out. See wake.FOLLOWUP, which is 0 (strict) unless you ask for otherwise.
         self.awake_until = 0.0
         self.tasks: set[asyncio.Task] = set()
+
+    def start_listening(self, prefix: str = "") -> None:
+        self.listening = True
+        self.listen_prefix = prefix
+        self.seg.end_ms, self.seg.max_ms = LISTEN_END_MS, LISTEN_MAX_MS
+        self.listen_token += 1
+        token = self.listen_token
+        log.info("listen mode: waiting for %.1fs of silence before answering", LISTEN_END_MS / 1000)
+
+        async def give_up() -> None:
+            await asyncio.sleep(LISTEN_TIMEOUT)
+            # Still waiting, nobody talking, nothing in progress: stop, and answer what he has.
+            while self.listening and token == self.listen_token and (self.seg.speaking or self.busy.locked()):
+                await asyncio.sleep(1.0)
+            if not (self.listening and token == self.listen_token):
+                return
+            prefix = self.listen_prefix
+            self.stop_listening()
+            log.info("listen mode: nothing more said; back to normal")
+            if prefix:
+                await self.respond(prefix, speak=True)
+
+        task = asyncio.create_task(give_up())
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    def stop_listening(self) -> None:
+        self.listening = False
+        self.listen_prefix = ""
+        self.seg.end_ms, self.seg.max_ms = self.quick
 
     @property
     def can_listen(self) -> bool:
@@ -303,6 +346,18 @@ class VoiceLoop:
                     return  # noise, not words
                 log.info("heard: %r", text)
                 await self.emit("voice.transcript", {"text": text})
+                if self.listening:
+                    # Everything he said since "rex listen", in one piece. It was asked for, so it
+                    # needs no wake word; one said anyway is stripped like any other.
+                    prefix = self.listen_prefix
+                    self.stop_listening()
+                    woken, rest = wake.gate(text)
+                    body = rest if woken and rest else text
+                    text = f"{prefix} {body}".strip() if prefix else body
+                    log.info("listen mode: heard it all, %d words", len(text.split()))
+                    self.unsaid = None
+                    await self.respond(text, locked=True, speak=True)
+                    return
                 if len(text.split()) <= 4 and PAUSE.search(text):
                     log.info("paused")  # stay quiet; "continue" picks it up
                     return
@@ -324,6 +379,14 @@ class VoiceLoop:
                     await self.say(SUMMONED, locked=True)
                     # The window starts once he has finished asking, not while he was talking.
                     self.awake_until = time.monotonic() + wake.SUMMON_SECONDS
+                    return
+                m = LISTEN_CMD.match(text) if speak else None
+                if m:
+                    rest = text[m.end():].strip()
+                    self.start_listening(rest)
+                    await self.emit("voice.reply", {"text": f"{LISTENING} Take your time, boss."})
+                    if not rest:  # mid-sentence already: don't talk over him
+                        await self.say(LISTENING, locked=True)
                     return
                 self.unsaid = None
                 out = await self.respond(text, locked=True, speak=speak)
@@ -353,7 +416,7 @@ class VoiceLoop:
             return text, True
         woken, rest = wake.gate(text)
         if woken and not rest:
-            # "Hey kay" and nothing else: he answers and keeps listening for what comes next.
+            # "Hey rex" and nothing else: he answers and keeps listening for what comes next.
             self.awake_until = time.monotonic() + wake.SUMMON_SECONDS
             return "", True
         if woken:
