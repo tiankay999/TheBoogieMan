@@ -52,13 +52,6 @@ LOOPBACK = re.compile(r"stereo\s*mix|what\s*u\s*hear|wave\s*out|loopback|pc\s*sp
 # an ordinary sentence and hands back 150 ms of every single turn. Raise it if he starts
 # cutting you off mid-thought.
 END_MS = int(os.environ.get("BOOGEYMAN_END_MS", "400"))
-# Silence that ends a *long* utterance. Somebody explaining something, or asking a question with
-# a setup to it, pauses to think mid-sentence far longer than somebody saying "open Spotify", and
-# at 400 ms every one of those pauses ended his turn: "what's the difference between" was answered
-# on its own. Past LONG_AFTER_MS of speech the bar rises to this, so commands stay as quick as
-# ever and only the long, thought-out sentences - the ones being cut - wait a little longer.
-LONG_END_MS = int(os.environ.get("BOOGEYMAN_LONG_END_MS", "750"))
-LONG_AFTER_MS = 2500
 
 
 def rms(pcm: np.ndarray) -> float:
@@ -113,10 +106,7 @@ class Segmenter:
     # talking, so it is kept as short as reliably works. See END_MS.
     end_ms: int = END_MS
     min_ms: int = 120  # of *voiced* audio: less than this is a click, a cough or a door
-    long_end_ms: int = LONG_END_MS
-    # A hard stop for one utterance. It was 15 s, which cut off anyone explaining a problem
-    # properly; the adaptive end silence above is what normally ends a turn, not this.
-    max_ms: int = 60000
+    max_ms: int = 15000
     preroll_frames: int = 10  # keep ~300 ms before speech starts
 
     noise: float = 0.0
@@ -157,9 +147,7 @@ class Segmenter:
         self.frames.append(frame)
         self.silent = 0 if loud else self.silent + 1
         dur = len(self.frames) * FRAME_MS
-        talked = dur - (self.lead + self.silent) * FRAME_MS
-        end_ms = self.long_end_ms if talked >= LONG_AFTER_MS else self.end_ms
-        if self.silent * FRAME_MS >= end_ms or dur >= self.max_ms:
+        if self.silent * FRAME_MS >= self.end_ms or dur >= self.max_ms:
             out = np.concatenate(self.frames)
             # How much of this was actually someone talking: the preroll at the front and the
             # silence at the back are both padding. Measuring the middle instead of

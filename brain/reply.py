@@ -145,7 +145,6 @@ class Replier:
     ):
         self.memory = memory or Memory()
         self.on_memory = on_memory
-        self.on_tool: Callable[[], None] | None = None
         self.devil = False  # devil mode: colder, shorter, meaner. Same limits (see devil.md).
         # Extra tools registered by the app: name -> (schema, async handler(args) -> result str)
         self.extra: dict[str, tuple[dict[str, Any], Callable[[dict[str, Any]], Awaitable[str]]]] = {}
@@ -348,8 +347,6 @@ class Replier:
         return TOOLS + [schema for schema, _ in self.extra.values()]
 
     async def run_tool(self, name: str, args: dict[str, Any]) -> str:
-        if self.on_tool:
-            self.on_tool()  # the turn has acted: never re-run it (see VoiceLoop.commit)
         if name in self.extra:
             try:
                 result = await self.extra[name][1](args)
