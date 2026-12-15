@@ -22,6 +22,7 @@ into a laptop mic is about 0.10, so only a shout got through. See the BARGE_* co
 from __future__ import annotations
 
 import asyncio
+import difflib
 import logging
 import os
 import re
@@ -95,6 +96,10 @@ ECHO_BLOCKS = 16
 # not the boss. Seen in the log: an "interruption" transcribed as "To boss." - the end of his
 # own sentence. Above this share of words in common, he carries on where he stopped.
 ECHO_OVERLAP = 0.6
+# He may be wrongly interrupted this many times in one reply and still be interruptible. After
+# that he finishes it without listening for interruptions. Without a limit, an echo the gate
+# could not tell from the boss made him restart the same sentence forever.
+MAX_FALSE_BARGES = 1
 
 PAUSE = re.compile(r"^\W*(pause|stop|wait|hold\s*on|hold\s*up|shh+|quiet|be\s*quiet|shut\s*up|one\s*sec(ond)?|enough|ok(ay)?\s*stop)\b", re.I)
 CONTINUE = re.compile(r"\b(continue|go\s*on|carry\s*on|keep\s*going|resume|as\s*you\s*were\s*saying|where\s*were\s*we|finish\s*(what\s*you\s*were\s*saying|that))\b", re.I)
@@ -157,6 +162,10 @@ class VoiceLoop:
         self.coupling = BARGE_COUPLING0  # learned: how loud his own voice comes back
         self.play_started = 0.0  # when the first audio of this reply went out
         self.barge_n = 0
+        self.echo_floor = 0.0  # coupling proven by a false barge-in; the learner can't go below it
+        self.barge_ratio = 0.0  # mic over playback when the last barge-in fired
+        self.false_barges = 0  # in the current reply
+        self.finishing = False  # saying the rest of a reply with barge-in off, so it must end
         self.unsaid: str | None = None  # the rest of a reply you cut off
         self.spoken = ""  # the whole of the reply that was cut off, to recognise its echo
         self.barge_pending = False  # a barge-in fired and its words haven't been judged yet
@@ -218,7 +227,7 @@ class VoiceLoop:
             if self.muted:
                 continue
             if self.busy.locked() and not self.barged:
-                if self.speaking and self.barge_in:
+                if self.speaking and self.barge_in and not self.finishing:
                     await self.watch_barge(frame)
                 continue
             tick += 1
@@ -291,7 +300,7 @@ class VoiceLoop:
                 self.coupling = min(BARGE_COUPLING_MAX, self.coupling * 0.8 + (level / play) * 0.2)
             self.barge_n = 0
             return
-        gate = max(self.seg.threshold * 4.0, self.coupling * play * BARGE_MULT, 0.02)
+        gate = max(self.seg.threshold * 4.0, max(self.coupling, self.echo_floor) * play * BARGE_MULT, 0.02)
         gate = min(gate, BARGE_CEILING) * BARGE_SENSITIVITY
         if level > gate:
             self.barge_n += 1
@@ -305,6 +314,7 @@ class VoiceLoop:
         if self.barge_n >= BARGE_FRAMES:
             log.info("barge-in: you talked over him (mic %.3f > %.3f)", level, gate)
             self.barge_n = 0
+            self.barge_ratio = max(rms(f) for f in self.recent) / play if play > 0.01 else 0.0
             self.barged = True
             self.barge_pending = True
             self.interrupt.set()
@@ -324,16 +334,28 @@ class VoiceLoop:
         if not self.unsaid:
             return
         rest, self.unsaid = self.unsaid, None
-        log.info("barge-in was not the boss (%s); carrying on", why)
-        await self.say(rest, locked=True)
+        self.false_barges += 1
+        self.finishing = self.false_barges > MAX_FALSE_BARGES
+        log.info("barge-in was not the boss (%s); %s", why, "finishing without interruptions" if self.finishing else "carrying on")
+        try:
+            await self.say(rest, locked=True)
+        finally:
+            self.finishing = False
 
     def is_echo(self, text: str) -> bool:
         """Are these words mostly his own, coming back through the mic?"""
         heard = re.findall(r"[a-z0-9']+", text.lower())
         if not heard or len(heard) > 12 or not self.spoken:
             return False
+        if wake.gate(text)[0] and not wake.gate(self.spoken)[0]:
+            return False  # his name, which he didn't say himself: that is the boss
         own = set(re.findall(r"[a-z0-9']+", self.spoken.lower()))
-        return sum(w in own for w in heard) / len(heard) >= ECHO_OVERLAP
+
+        def his(w: str) -> bool:
+            # A clipped echo comes back slightly wrong: "bullet" for "bullets".
+            return w in own or (len(w) >= 4 and bool(difflib.get_close_matches(w, own, 1, 0.8)))
+
+        return sum(map(his, heard)) / len(heard) >= ECHO_OVERLAP
 
     async def handle_utterance(self, pcm: np.ndarray, from_barge: bool = False) -> None:
         async with self.busy:
@@ -367,6 +389,9 @@ class VoiceLoop:
                     await self.say(rest, locked=True)
                     return
                 if from_barge and self.is_echo(text):
+                    # Proof of how loud he comes back. The learner only averages, so it would
+                    # forget this within a second and let the same peak through again.
+                    self.echo_floor = min(BARGE_COUPLING_MAX, max(self.echo_floor, self.barge_ratio))
                     await self._resume(f"heard his own words: {text[:40]!r}")
                     return
                 text, speak = self.addressed(text)
@@ -437,6 +462,7 @@ class VoiceLoop:
         if not locked:
             async with self.busy:
                 return await self.respond(text, locked=True, speak=speak)
+        self.false_barges = 0
         await self.state("thinking")
         piece = getattr(self.tts_obj, "piece", None) if self.tts_obj else None
         if speak and self.reply_stream and piece and self.speaker:

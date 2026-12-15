@@ -22,6 +22,8 @@ import io
 import logging
 import os
 import re
+import threading
+import time
 import wave
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -39,13 +41,18 @@ TTS_RATE = 24000  # what Edge gives us, and what the Speaker is opened at
 # its tail was far worse (1983 ms against 1105 ms). On a hosted model the round trip and the
 # queue dominate, so the smaller model wins nothing and loses accuracy. Measured, not assumed.
 GROQ_STT_MODEL = os.environ.get("GROQ_STT_MODEL", "whisper-large-v3")
+# Used when the model above is rate-limited. Groq's free plan counts each model separately (100
+# requests a day each, when this was written), and everything overheard in the room costs one.
+GROQ_STT_BACKUP = os.environ.get("GROQ_STT_BACKUP", "whisper-large-v3-turbo")
+# Whisper on this machine. See LocalSTT for why base.en.
+LOCAL_STT_MODEL = os.environ.get("LOCAL_STT_MODEL", "base.en")
 # Whisper leans hard on context, and out of the box it hears "I dey here" as "ID here".
 # Seeding it with the words this boss actually uses fixes most of that for free.
 STT_PROMPT = os.environ.get(
     "GROQ_STT_PROMPT",
-    "Ghanaian Pidgin and English. Words you will hear: chale, boss, abeg, dey, I dey, you dey, "
+    "Hey Rex, how far? Rex, open, play, stop, check, explain, send. Ghanaian Pidgin and English. Words you will hear: chale, boss, abeg, dey, I dey, you dey, "
     "e dey bee, how far, make I, wahala, small small, no wahala, jollof, cedis, Accra, Boogeyman, "
-    "devil mode, work mode.",
+    "devil mode, work mode, Spotify, YouTube, WhatsApp, Chrome, email, lecturer, slide, screen.",
 )
 
 # This started as a Nigerian voice, on the theory that a West African one would carry
@@ -659,6 +666,8 @@ class GroqSTT:
         prompt: str = STT_PROMPT,
     ):
         self.model = model
+        self.models = list(dict.fromkeys(m for m in (model, GROQ_STT_BACKUP) if m))
+        self.blocked: dict[str, float] = {}  # rate-limited model -> when it may be tried again
         self.prompt = prompt
         self.http = http or httpx.AsyncClient(
             timeout=httpx.Timeout(45.0, connect=CONNECT_TIMEOUT), transport=transport()
@@ -666,14 +675,103 @@ class GroqSTT:
         self.headers = {"Authorization": f"Bearer {api_key}"}
 
     async def transcribe(self, wav: bytes) -> str:
-        r = await self.http.post(
-            f"{GROQ_URL}/audio/transcriptions",
-            headers=self.headers,
-            data={"model": self.model, "response_format": "json", "temperature": "0", "prompt": self.prompt},
-            files={"file": ("speech.wav", wav, "audio/wav")},
+        for model in self.models:
+            if time.monotonic() < self.blocked.get(model, 0.0):
+                continue  # known to be used up: don't spend a round trip hearing it again
+            r = await self.http.post(
+                f"{GROQ_URL}/audio/transcriptions",
+                headers=self.headers,
+                data={"model": model, "response_format": "json", "temperature": "0", "prompt": self.prompt},
+                files={"file": ("speech.wav", wav, "audio/wav")},
+            )
+            if r.status_code == 429:
+                try:
+                    wait = max(1.0, float(r.headers.get("retry-after", "")))
+                except ValueError:
+                    wait = 60.0
+                self.blocked[model] = time.monotonic() + wait
+                log.warning("Groq limit reached for %s; leaving it for %.0fs", model, wait)
+                continue
+            r.raise_for_status()
+            return str(r.json().get("text", "")).strip()
+        wait = min(self.blocked[m] for m in self.models) - time.monotonic()
+        raise RuntimeError(f"Can't hear you: Groq's speech limit is used up. Try again in {max(1, round(wait / 60))} min")
+
+
+def whisper_model(name: str = LOCAL_STT_MODEL) -> Path | None:
+    """The folder of a fully downloaded local Whisper, or None. Never touches the network."""
+    root = voices_dir().parent / "whisper" / f"models--Systran--faster-whisper-{name}" / "snapshots"
+    found = [p.parent for p in root.glob("*/model.bin") if (p.parent / "config.json").exists()]
+    return found[0] if found else None
+
+
+# 16 s of 16 kHz PCM16. A normal turn is capped at 15 s, so only "rex listen" gets past this: one
+# long question, asked on purpose, which Groq reads far quicker than this CPU and more accurately.
+LONG_WAV = 16 * 16000 * 2
+
+
+class LocalSTT:
+    """Whisper on this machine: free, no daily limit, and what it overhears never leaves the room.
+
+    Everything the mic picks up has to be transcribed just to find out whether it starts with his
+    name, so a television burns through Groq's free 100 requests a day in an evening. Measured on
+    an i5-8365U, 24 noisy, echoing clips in African English voices:
+
+        tiny.en   0.6 s   27% of words wrong
+        base.en   1.0 s   11%                  <- about as quick as Groq's round trip
+        small.en  2.9 s    8%                  <- too long to wait for every sentence
+    """
+
+    def __init__(self, model: Path, backup: GroqSTT | None = None, prompt: str = STT_PROMPT):
+        self.path = Path(model)
+        self.backup = backup
+        self.prompt = prompt
+        self.label = f"local whisper {LOCAL_STT_MODEL}"
+        self._model: Any = None
+        self._lock = threading.Lock()  # boot warm-up and a first sentence can both want to load it
+
+    def _load(self) -> Any:
+        with self._lock:
+            if self._model is None:
+                from faster_whisper import WhisperModel
+
+                threads = max(1, min(4, (os.cpu_count() or 2) // 2))
+                self._model = WhisperModel(str(self.path), device="cpu", compute_type="int8", cpu_threads=threads)
+            return self._model
+
+    def _hear(self, wav: bytes) -> str:
+        model = self._load()
+        with wave.open(io.BytesIO(wav)) as w:
+            rate, pcm = w.getframerate(), np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+        if rate != 16000:
+            raise ValueError(f"expected 16 kHz audio, got {rate}")
+        audio = np.concatenate([pcm.astype(np.float32) / 32768, np.zeros(4800, dtype=np.float32)])
+        segments, _ = model.transcribe(
+            audio, language="en", beam_size=1, temperature=0.0, initial_prompt=self.prompt, condition_on_previous_text=False,
+            without_timestamps=audio.size < 29 * 16000,  # past one 30 s window it needs them to find the seam
         )
-        r.raise_for_status()
-        return str(r.json().get("text", "")).strip()
+        return " ".join(s.text.strip() for s in segments).strip()
+
+    async def warm(self) -> None:
+        try:
+            await asyncio.to_thread(self._load)
+        except Exception as e:
+            log.warning("local whisper won't load (%s)", str(e)[:140])
+
+    async def transcribe(self, wav: bytes) -> str:
+        if self.backup is not None and len(wav) > LONG_WAV:
+            try:
+                return await self.backup.transcribe(wav)
+            except Exception as e:
+                log.info("Groq couldn't take the long one (%s); doing it here", str(e)[:100])
+                return await asyncio.to_thread(self._hear, wav)
+        try:
+            return await asyncio.to_thread(self._hear, wav)
+        except Exception as e:
+            if self.backup is None:
+                raise
+            log.warning("local whisper failed (%s); asking Groq", str(e)[:140])
+            return await self.backup.transcribe(wav)
 
 
 def is_permanent(e: Exception) -> bool:

@@ -69,8 +69,9 @@ def test_open_command_skips_the_model(monkeypatch):
     monkeypatch.setattr(main.hands, "resolve_command", lambda n: ["/usr/bin/" + n.lower()] if n.lower() == "spotify" else (_ for _ in ()).throw(main.hands.Unsafe("no")))
     monkeypatch.setattr(main.hands, "open_app", lambda n: opened.append(n) or f"Opened {n}.")
     assert asyncio.run(main.open_command("Open Spotify.")) == "Opening Spotify."
+    assert asyncio.run(main.open_command("open, Spotify.")) == "Opening Spotify."  # Whisper's stray comma
     assert asyncio.run(main.open_command("please launch the spotify app")) == "Opening spotify."
-    assert opened == ["Spotify", "spotify"]
+    assert opened == ["Spotify", "Spotify", "spotify"]
     # Not installed, or not the plain shape: left to the model.
     assert asyncio.run(main.open_command("open my last email from Ama")) is None
     assert asyncio.run(main.open_command("I was going to open spotify")) is None

@@ -2,6 +2,7 @@
 
 import os
 import tempfile
+import time
 
 os.environ["BOOGEYMAN_VOICE"] = "0"
 for _k in ("ANTHROPIC_API_KEY", "ELEVENLABS_API_KEY", "GROQ_API_KEY", "GROK_API_KEY", "LLM_API_KEY"):
@@ -1060,3 +1061,131 @@ def test_a_speech_only_elevenlabs_key_is_used_but_a_bad_one_is_not():
     limited = {"status": "missing_permissions", "message": "The API key is missing the permission user_read"}
     assert check(limited) is True
     assert check({"status": "invalid_api_key", "message": "Invalid API key"}) is False
+
+
+# ── the loop: echo, "carry on", echo, "carry on", the same sentence forever ──
+def test_constant_echo_cannot_make_him_repeat_forever():
+    loop, _ = _resume_loop()
+    line, tries = loop.unsaid, []
+
+    async def say(text, locked=False):
+        tries.append(loop.finishing)
+        if not loop.finishing:  # his echo cuts him off every time he can be cut off
+            loop.unsaid = line
+
+    loop.say = say
+
+    async def go():
+        for _ in range(10):
+            await loop.resume("heard his own words")
+
+    asyncio.run(go())
+    assert tries == [False, True]  # once more, then straight through to the end
+    assert not loop.finishing  # and the next reply can be interrupted again
+
+
+def test_a_proven_echo_raises_the_gate_and_it_stays_raised():
+    def tone(level):
+        return (np.sin(np.arange(FRAME) * 0.3) * level * 32768 * 1.414).clip(-32768, 32767).astype(np.int16)
+
+    async def feed(loop, level, n):
+        for _ in range(n):
+            loop.play_levels.append(0.15)
+            await loop.watch_barge(tone(level))
+
+    loop = VoiceLoop(lambda *a, **k: asyncio.sleep(0), None, None, None, None, lambda t: asyncio.sleep(0, "x"))
+    loop.play_started = time.monotonic() - 5
+    asyncio.run(feed(loop, 0.12, 10))
+    assert loop.interrupt.is_set()  # the first time, it fools him
+
+    async def transcribe(wav):
+        return "the braces."
+
+    async def say(text, locked=False):
+        pass
+
+    loop.transcribe, loop.say = transcribe, say
+    loop.spoken, loop.unsaid = "Inside the braces.", "Inside the braces."
+    asyncio.run(loop.handle_utterance(np.zeros(FRAME, dtype=np.int16), from_barge=True))
+    loop.interrupt.clear()
+    loop.barged = False
+    asyncio.run(feed(loop, 0.01, 200))  # quiet stretches must not make him forget
+    asyncio.run(feed(loop, 0.12, 30))
+    assert not loop.interrupt.is_set()
+    asyncio.run(feed(loop, 0.3, 10))  # a raised voice still stops him
+    assert loop.interrupt.is_set()
+
+
+def test_misheard_echo_is_his_but_his_name_is_the_boss():
+    loop, _ = _resume_loop()
+    loop.spoken = "Should I go through the bullets on the slide?"
+    assert loop.is_echo("The bullet.")
+    assert not loop.is_echo("Rex, go through the slide")
+
+
+def test_a_used_up_groq_model_hands_over_to_the_backup():
+    from freevoice import GroqSTT
+
+    used_up, asked = {b"whisper-large-v3\r"}, []
+
+    def handler(req):
+        body = req.read()
+        model = b"whisper-large-v3-turbo\r" if b"whisper-large-v3-turbo" in body else b"whisper-large-v3\r"
+        asked.append(model)
+        if model in used_up:
+            return httpx.Response(429, headers={"retry-after": "864"}, text="requests per day")
+        return httpx.Response(200, json={"text": "Rex, open Spotify."})
+
+    stt = GroqSTT("k", model="whisper-large-v3", http=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+
+    async def go():
+        assert await stt.transcribe(b"x") == "Rex, open Spotify."
+        assert await stt.transcribe(b"x") == "Rex, open Spotify."
+        assert len(asked) == 3  # the used-up model was only asked once
+        used_up.add(b"whisper-large-v3-turbo\r")
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="limit is used up. Try again in 14 min"):
+                await stt.transcribe(b"x")
+        assert len(asked) == 4  # and once both are, neither is pestered
+        stt.blocked.clear()
+        used_up.clear()
+        await stt.transcribe(b"x")
+        assert asked[-1] == b"whisper-large-v3\r"  # back to the better one when it recovers
+
+    asyncio.run(go())
+
+
+def test_local_ears_fall_back_to_groq_when_they_break(tmp_path):
+    from freevoice import LocalSTT
+
+    class Groq:
+        async def transcribe(self, wav):
+            return "from groq"
+
+    ears = LocalSTT(tmp_path / "missing", backup=Groq())  # type: ignore[arg-type]
+    ears._hear = lambda wav: "from here"  # type: ignore[method-assign]
+    assert asyncio.run(ears.transcribe(b"x")) == "from here"
+
+    def broken(wav):
+        raise OSError("model is gone")
+
+    long = b"x" * (17 * 32000)  # "rex listen": Groq is much quicker at these
+    assert asyncio.run(ears.transcribe(long)) == "from groq"
+
+    ears._hear = broken  # type: ignore[method-assign]
+    assert asyncio.run(ears.transcribe(b"x")) == "from groq"
+    ears.backup = None
+    with pytest.raises(OSError):
+        asyncio.run(ears.transcribe(b"x"))
+
+
+def test_a_half_downloaded_whisper_is_not_used(tmp_path, monkeypatch):
+    from freevoice import whisper_model
+
+    monkeypatch.setenv("BOOGEYMAN_VOICES", str(tmp_path / "voices"))
+    snap = tmp_path / "whisper" / "models--Systran--faster-whisper-base.en" / "snapshots" / "abc"
+    snap.mkdir(parents=True)
+    (snap / "config.json").write_text("{}")
+    assert whisper_model("base.en") is None
+    (snap / "model.bin").write_bytes(b"x")
+    assert whisper_model("base.en") == snap

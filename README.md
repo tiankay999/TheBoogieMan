@@ -276,7 +276,7 @@ With the wake word on, the startup greeting goes on screen rather than out loud 
 
 ## How he sounds
 
-Four voices, chosen at boot by `BOOGEYMAN_TTS=auto`: ElevenLabs if its key works, otherwise **Piper** if a voice has been downloaded, otherwise **Edge**, which needs no key at all. Force one with `elevenlabs`, `piper`, `edge` or `groq`. The ears work the same way (`BOOGEYMAN_STT`): ElevenLabs' `scribe_v2`, or Whisper large v3 on Groq.
+Four voices, chosen at boot by `BOOGEYMAN_TTS=auto`: ElevenLabs if its key works, otherwise **Piper** if a voice has been downloaded, otherwise **Edge**, which needs no key at all. Force one with `elevenlabs`, `piper`, `edge` or `groq`. The ears work the same way (`BOOGEYMAN_STT`): Whisper on this machine (`local`) if its model has been downloaded, otherwise ElevenLabs' `scribe_v2`, or Whisper large v3 on Groq.
 
 ### The fast voice: Piper, on your own machine
 

@@ -89,7 +89,7 @@ replier = Replier(
     on_memory=push_memory,
 )
 commands = Commands()
-state: dict[str, Any] = {"greeted": False, "capabilities": {}, "action": None, "devil": False, "tts": None, "edge": None, "ears": None}
+state: dict[str, Any] = {"greeted": False, "capabilities": {}, "action": None, "devil": False, "tts": None, "edge": None, "ears": None, "local_ears": None}
 # Study mode. `voice` is built further down (it needs think(), which needs this), so the two
 # hooks into it are lambdas: both are resolved when he actually speaks, by which time it exists.
 study = Study(
@@ -123,7 +123,7 @@ async def set_devil(on: bool) -> None:
 # name resolves to something actually installed; anything else ("open my last email") falls
 # through to the model exactly as before.
 OPEN_CMD = re.compile(
-    r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:open|launch|start)\s+(?:up\s+)?(?:the\s+|my\s+)?"
+    r"^(?:please\s+|can\s+you\s+|could\s+you\s+)?(?:open|launch|start)[\s,]+(?:up[\s,]+)?(?:the\s+|my\s+)?"
     r"([\w][\w .+-]{0,30}?)(?:\s+app)?(?:\s+(?:for\s+me|please))?[\s.!?]*$",
     re.I,
 )
@@ -914,9 +914,11 @@ def setup_voice() -> dict[str, Any]:
         FallbackTTS,
         GroqSTT,
         GroqTTS,
+        LocalSTT,
         PiperTTS,
         piper_model,
         voices_dir,
+        whisper_model,
     )
 
     want_tts, want_stt = settings.tts_provider, settings.stt_provider
@@ -970,7 +972,15 @@ def setup_voice() -> dict[str, Any]:
 
     # ── his ears ──
     groq_stt = GroqSTT(settings.groq_key) if settings.groq_key else None
-    if want_stt == "elevenlabs" and el:
+    # Like Piper, downloading the model is the opt-in: one on disk is preferred.
+    whisper = whisper_model() if want_stt in ("auto", "local") else None
+    if want_stt == "local" and whisper is None:
+        caps["notes"].append("no local Whisper model downloaded: using the online ears")
+    if whisper is not None:
+        mine = LocalSTT(whisper, backup=groq_stt)
+        state["local_ears"] = mine  # settle_voice() loads it before the first sentence
+        voice.transcribe, caps["stt"] = mine.transcribe, mine.label
+    elif want_stt == "elevenlabs" and el:
         voice.transcribe, caps["stt"] = el.transcribe, "elevenlabs"
     elif want_stt == "groq" and groq_stt:
         voice.transcribe, caps["stt"] = groq_stt.transcribe, f"groq:{groq_stt.model}"
@@ -1022,6 +1032,8 @@ async def settle_voice() -> None:
 
     Settling both here means the voice he starts the session with is one that works.
     """
+    if state.get("local_ears"):
+        await state["local_ears"].warm()
     caps, tts, edge = state["capabilities"], state["tts"], state["edge"]
     if tts is None:
         return
