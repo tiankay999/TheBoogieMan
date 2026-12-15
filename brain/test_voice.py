@@ -1050,3 +1050,13 @@ def test_normal_turns_are_still_quick(monkeypatch):
     loop = _listen_loop(["Rex what time is it"], silence(40) + speech(20) + silence(40), replies, said, monkeypatch)
     _go(loop, lambda: bool(replies) and not loop.busy.locked())
     assert replies == ["what time is it"] and loop.seg.end_ms == loop.quick[0] and not loop.listening
+
+
+def test_a_speech_only_elevenlabs_key_is_used_but_a_bad_one_is_not():
+    def check(body):
+        http = httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(401, json={"detail": body})))
+        return asyncio.run(ElevenLabs("k", "v", "eleven_flash_v2_5", "scribe_v2", client=http).available())
+
+    limited = {"status": "missing_permissions", "message": "The API key is missing the permission user_read"}
+    assert check(limited) is True
+    assert check({"status": "invalid_api_key", "message": "Invalid API key"}) is False

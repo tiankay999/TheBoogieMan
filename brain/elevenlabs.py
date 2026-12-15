@@ -57,6 +57,11 @@ class ElevenLabs:
         try:
             r = await self.http.get(f"{API}/v1/user/subscription", headers=self.headers)
             if r.status_code in (401, 403):
+                # A key limited to text-to-speech can't read the balance, but it can still speak.
+                # Only the balance is unknown, so use it; the per-turn fallback covers the rest.
+                if "missing_permissions" in r.text and "user_read" in r.text:
+                    log.info("ElevenLabs key can't read its balance (no user_read); using it anyway")
+                    return True
                 log.warning("ElevenLabs rejected the key (%s)", r.status_code)
                 return False
             r.raise_for_status()
